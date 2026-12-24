@@ -263,6 +263,7 @@ class JellyfinCog(commands.Cog):
     async def _check_and_remove_role(self, discord_user_id: int, server_name: str):
         """Verifică dacă utilizatorul mai are conturi active pe serverul Jellyfin și elimină rolul dacă nu"""
         try:
+            discord_user_id = int(discord_user_id)  # cheile din Config sunt text
             users_data = await self.config.users()
             user_id_str = str(discord_user_id)
             
