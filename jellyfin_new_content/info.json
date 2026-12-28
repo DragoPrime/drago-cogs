@@ -1,12 +1,24 @@
 {
     "name": "JellyfinNewContent",
-    "short": "Anunță filme și seriale noi de pe mai multe servere Jellyfin cu traducere automată",
-    "description": "Un modul care verifică periodic mai multe servere Jellyfin și anunță filmele și serialele nou adăugate în canale Discord specificate pentru fiecare server. Include suport pentru traducere automată gratuită a descrierilor folosind Google Translate (prin deep-translator) și integrare cu TMDb pentru postere și informații suplimentare.",
+    "short": "Anunță filme și seriale noi de pe mai multe servere Jellyfin",
+    "description": "Un modul care verifică periodic mai multe servere Jellyfin și anunță filmele și serialele nou adăugate în canale Discord specificate pentru fiecare server. Titlurile, descrierile, detaliile și posterele sunt preluate din Jellyfin, iar posterele sunt încărcate pe Discord ca atașamente.",
     "end_user_data_statement": "Acest modul nu stochează date personale ale utilizatorilor. Stochează doar configurații pentru servere (URL-uri, chei API) și timestamp-uri de verificare.",
-    "author": ["Drago Prime"],
+    "author": [
+        "Drago Prime"
+    ],
     "required_cogs": {},
-    "requirements": ["aiohttp", "deep-translator"],
-    "tags": ["jellyfin", "announcement", "media", "new content", "movies", "tv shows", "google translate", "translation", "tmdb", "multi-server"],
+    "requirements": [
+        "aiohttp"
+    ],
+    "tags": [
+        "jellyfin",
+        "announcement",
+        "media",
+        "new content",
+        "movies",
+        "tv shows",
+        "multi-server"
+    ],
     "min_bot_version": "3.5.0",
     "hidden": false,
     "disabled": false,
