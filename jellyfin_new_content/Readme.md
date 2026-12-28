@@ -5,8 +5,8 @@ Un cog pentru **Red Discord Bot** care monitorizează mai multe servere **Jellyf
 ## ✨ Funcționalități
 
 - 📡 Suport pentru **mai multe servere Jellyfin** simultan
-- 🖼️ Integrare cu **TMDb** pentru postere și descrieri detaliate
-- 🌍 **Traducere automată** în română prin Google Translate (`deep-translator`)
+- 🖼️ Titluri, descrieri, detalii și postere preluate din **Jellyfin**
+- 📎 Posterele sunt încărcate pe Discord ca atașamente
 - ⏱️ Verificare periodică configurabilă (implicit la fiecare 6 ore)
 - 🛡️ Limită anti-spam: maxim 20 anunțuri per verificare
 - 🔒 Ștergere automată a mesajelor cu chei API sensibile
@@ -21,7 +21,7 @@ Un cog pentru **Red Discord Bot** care monitorizează mai multe servere **Jellyf
 [p]load jellyfin_new_content
 ```
 
-**Dependințe instalate automat:** `aiohttp`, `deep-translator`
+**Dependințe instalate automat:** `aiohttp`
 
 > `[p]` reprezintă prefixul botului tău.
 
@@ -34,8 +34,7 @@ Un cog pentru **Red Discord Bot** care monitorizează mai multe servere **Jellyf
 2. [p]newcontent seturl <NUME> <URL>
 3. [p]newcontent setapi <NUME> <API_KEY>
 4. [p]newcontent setchannel <NUME> #canal
-5. (opțional) [p]newcontent settmdb <NUME> <TMDB_API_KEY>
-6. [p]newcontent forceinit <NUME>
+5. [p]newcontent forceinit <NUME>
 ```
 
 ---
@@ -112,38 +111,12 @@ Setează cheia API Jellyfin pentru serverul specificat. Mesajul cu cheia API est
 
 ---
 
-#### `settmdb <NUME> <API_KEY>`
-Setează cheia API TMDb pentru obținerea posterelor și descrierilor. Opțional, dar recomandat pentru anunțuri mai frumoase. Mesajul este **șters automat** după salvare.
-
-> 💡 Cheia API TMDb se obține gratuit de pe [themoviedb.org](https://www.themoviedb.org/settings/api)
-
-**Exemplu:**
-```
-[p]newcontent settmdb ServerulMeu tmdb_key_123
-```
-
----
-
 #### `setchannel <NUME> <#CANAL>`
 Setează canalul Discord în care vor fi postate anunțurile pentru serverul specificat.
 
 **Exemplu:**
 ```
 [p]newcontent setchannel ServerulMeu #filme-noi
-```
-
----
-
-### 🌍 Configurare traducere
-
-#### `toggletranslation`
-Activează sau dezactivează traducerea automată a descrierilor în română folosind Google Translate. Setare globală (afectează toate serverele din guild).
-
-> ℹ️ Textele care conțin deja caractere românești (ă, â, î, ș, ț) nu vor fi retraduse.
-
-**Exemplu:**
-```
-[p]newcontent toggletranslation
 ```
 
 ---
@@ -161,7 +134,7 @@ Setează intervalul de timp (în ore) între verificările automate de conținut
 ---
 
 #### `settings`
-Afișează setările globale curente ale plugin-ului: intervalul de verificare, statusul traducerii automate, numărul de servere configurate și limita de anunțuri per verificare.
+Afișează setările globale curente ale plugin-ului: intervalul de verificare, numărul de servere configurate și limita de anunțuri per verificare.
 
 **Exemplu:**
 ```
@@ -257,6 +230,7 @@ Toate comenzile necesită permisiunea de **Administrator** sau rolul de **Admin*
 Botul are nevoie de permisiunile:
 - `Send Messages` — pentru a posta anunțurile
 - `Embed Links` — pentru embed-uri cu poster și detalii
+- `Attach Files` — pentru încărcarea posterelor
 - `Manage Messages` — pentru ștergerea mesajelor cu chei API *(opțional, dar recomandat)*
 
 ---
@@ -264,7 +238,7 @@ Botul are nevoie de permisiunile:
 ## 📝 Note
 
 - Prima rulare după `addserver` nu va anunța nimic — folosește `forceinit` pentru a marca conținutul existent ca văzut.
-- Dacă TMDb nu este configurat, anunțurile vor fi postate fără poster.
+- Dacă un titlu nu are poster în Jellyfin, anunțul este postat fără imagine.
 - Maxim **20 de anunțuri** sunt trimise per verificare pentru a evita spam-ul.
 - Cheile API sunt stocate în configurația Red Bot și nu sunt vizibile utilizatorilor obișnuiți.
 
