@@ -2,8 +2,8 @@ from redbot.core import commands, Config
 import asyncio
 import aiohttp
 import discord
+import io
 from datetime import datetime, timezone
-from deep_translator import GoogleTranslator
 
 class JellyfinNewContent(commands.Cog):
     """Announces new movies and TV shows added to multiple Jellyfin servers"""
@@ -19,19 +19,15 @@ class JellyfinNewContent(commands.Cog):
         default_guild = {
             "servers": [],
             "check_interval": 6,
-            "enable_translation": True,
         }
         
         self.config.register_guild(**default_guild)
         self.bg_task = None
         self._session: aiohttp.ClientSession = None  # FIX #4: sesiune reutilizabilă
-        self.tmdb_base_url = "https://api.themoviedb.org/3"
-        self.poster_base_url = "https://image.tmdb.org/t/p/w500"
         self.MAX_ANNOUNCEMENTS_PER_RUN = 20  # FIX #8: limită anti-spam
 
-    # FIX #10: folosim on_ready în loc de start_tasks() în __init__
-    @commands.Cog.listener()
-    async def on_ready(self):
+    async def cog_load(self):
+        # Pornește bucla și la load/reload; bucla așteaptă singură ca botul să fie gata
         if self.bg_task is None or self.bg_task.done():
             self.bg_task = self.bot.loop.create_task(self.check_new_content_loop())
 
@@ -47,6 +43,10 @@ class JellyfinNewContent(commands.Cog):
         # Închide sesiunea aiohttp la unload
         if self._session and not self._session.closed:
             asyncio.create_task(self._session.close())
+
+    def _auth_headers(self, api_key):
+        """Cheia API se trimite în header, ca să nu apară în URL-uri sau loguri"""
+        return {"Authorization": f'MediaBrowser Token="{api_key}"'}
 
     async def check_new_content_loop(self):
         """Background loop to check for new content"""
@@ -65,7 +65,7 @@ class JellyfinNewContent(commands.Cog):
                     if guild and settings.get('servers'):
                         for server in settings['servers']:
                             if self._is_server_configured(server):
-                                await self.check_and_announce_new_content(guild, server, settings)
+                                await self.check_and_announce_new_content(guild, server)
             except Exception as e:
                 self._log(f"Eroare în check_new_content_loop: {e}")
             finally:
@@ -79,7 +79,7 @@ class JellyfinNewContent(commands.Cog):
         """Centralized logger with consistent prefix"""
         print(f"[JellyfinNewContent] {msg}")
 
-    async def check_and_announce_new_content(self, guild, server, guild_settings, debug_channel=None):
+    async def check_and_announce_new_content(self, guild, server, debug_channel=None):
         """Check for new content and announce it for a specific server.
         
         If debug_channel is provided, detailed logs are also sent there as Discord messages.
@@ -129,7 +129,7 @@ class JellyfinNewContent(commands.Cog):
 
         for item in new_items:
             try:
-                await self.announce_item(channel, item, server, guild_settings)
+                await self.announce_item(channel, item, server)
                 await asyncio.sleep(1)
             except Exception as e:
                 await log(f"❌ Eroare la anunțarea itemului `{item.get('Name', '?')}`: {e}")
@@ -160,8 +160,7 @@ class JellyfinNewContent(commands.Cog):
             f"Recursive=true&"
             f"Fields=DateCreated,Genres,Overview,CommunityRating,ProductionYear&"
             f"MinDateLastSaved={min_date}&"
-            f"Limit=50&"
-            f"api_key={api_key}"
+            f"Limit=50"
         )
 
         await log(f"📡 Request către Jellyfin (din {min_date[:10]}): `{base_url}/Items?...`")
@@ -172,7 +171,7 @@ class JellyfinNewContent(commands.Cog):
         for attempt in range(max_retries):
             try:
                 session = await self._get_session()
-                async with session.get(search_url) as response:
+                async with session.get(search_url, headers=self._auth_headers(api_key)) as response:
                     await log(f"📶 Răspuns Jellyfin: HTTP {response.status}")
 
                     if response.status == 200:
@@ -248,103 +247,35 @@ class JellyfinNewContent(commands.Cog):
         await log("❌ Toate tentativele au eșuat. Se returnează listă goală.")
         return []
 
-    async def translate_text(self, text, target_lang="ro"):
-        """Translate text using Google Translate via deep-translator"""
-        if not text or text == 'No description available.':
-            return text
-        
-        # FIX #5: nu traducem dacă textul pare deja în română
-        # (detecție simplă după caractere specifice)
-        romanian_chars = set('ăâîșțĂÂÎȘȚ')
-        if any(c in romanian_chars for c in text):
-            return text
-        
-        max_retries = 3
-        retry_delay = 2
-        
-        for attempt in range(max_retries):
-            try:
-                loop = asyncio.get_event_loop()
-                translator = GoogleTranslator(source='auto', target=target_lang)
-                translated = await loop.run_in_executor(None, translator.translate, text)
-                return translated
-            except Exception as e:
-                print(f"Error translating text on attempt {attempt+1}: {e}")
-                if attempt < max_retries - 1:
-                    await asyncio.sleep(retry_delay)
-        
-        return text
-
-    async def search_tmdb(self, title, year, is_movie, tmdb_api_key):
-        """Search TMDb for additional media info"""
-        if not tmdb_api_key:
+    async def get_poster(self, server, item_id):
+        """Descarcă posterul din Jellyfin și îl întoarce ca fișier de atașat pe Discord"""
+        url = f"{server['base_url']}/Items/{item_id}/Images/Primary"
+        params = {"maxWidth": 500, "quality": 90, "format": "Jpg"}
+        try:
+            session = await self._get_session()
+            async with session.get(
+                url,
+                params=params,
+                headers=self._auth_headers(server['api_key']),
+                timeout=aiohttp.ClientTimeout(total=30),
+            ) as response:
+                if response.status != 200:
+                    self._log(f"Fără poster pentru itemul {item_id}: HTTP {response.status}")
+                    return None
+                data = await response.read()
+        except (aiohttp.ClientError, asyncio.TimeoutError) as e:
+            self._log(f"Eroare la descărcarea posterului pentru {item_id}: {e}")
             return None
-            
-        media_type = "movie" if is_movie else "tv"
-        search_url = f"{self.tmdb_base_url}/search/{media_type}?api_key={tmdb_api_key}&query={title}&year={year}"
-        
-        timeout = aiohttp.ClientTimeout(total=30)
-        max_retries = 3
-        retry_delay = 2
-        
-        for attempt in range(max_retries):
-            try:
-                session = await self._get_session()  # FIX #4: sesiune reutilizabilă
-                async with session.get(search_url, timeout=timeout) as response:
-                    if response.status == 200:
-                        data = await response.json()
-                        results = data.get('results', [])
-                        if results:
-                            tmdb_data = results[0]
-                            tmdb_id = tmdb_data.get('id')
-                            
-                            if tmdb_id:
-                                details_url = f"{self.tmdb_base_url}/{media_type}/{tmdb_id}?api_key={tmdb_api_key}"
-                                async with session.get(details_url, timeout=timeout) as details_response:
-                                    if details_response.status == 200:
-                                        details = await details_response.json()
-                                        return {
-                                            'poster_path': details.get('poster_path'),
-                                            'overview': details.get('overview'),
-                                            'tmdb_id': tmdb_id
-                                        }
-                            
-                            return {
-                                'poster_path': tmdb_data.get('poster_path'),
-                                'overview': tmdb_data.get('overview'),
-                                'tmdb_id': tmdb_id
-                            }
-                    elif response.status == 429:
-                        await asyncio.sleep(retry_delay * (attempt + 2))
-                        continue
-                    else:
-                        print(f"TMDb API error: Status {response.status}")
-            except Exception as e:
-                print(f"Error searching TMDb on attempt {attempt+1}: {e}")
-                if attempt < max_retries - 1:
-                    await asyncio.sleep(retry_delay)
-        
-        return None
+        return discord.File(io.BytesIO(data), filename="poster.jpg")
 
-    async def announce_item(self, channel, item, server, guild_settings):
+    async def announce_item(self, channel, item, server):
         """Create and send an announcement for a new item"""
         title = item.get('Name', 'Unknown Title')
         year = item.get('ProductionYear', 'Unknown Year')
         is_movie = item.get('Type') == "Movie"
         media_type = "Film" if is_movie else "Serial"
         
-        overview = item.get('Overview', 'No description available.')
-        
-        tmdb_data = None
-        if server.get('tmdb_api_key'):
-            tmdb_data = await self.search_tmdb(title, year, is_movie, server['tmdb_api_key'])
-        
-        if tmdb_data and tmdb_data.get('overview'):
-            overview = tmdb_data['overview']
-        
-        enable_translation = guild_settings.get('enable_translation', True)
-        if enable_translation and overview and overview != 'No description available.':
-            overview = await self.translate_text(overview, target_lang="ro")
+        overview = item.get('Overview') or 'Nu există descriere.'
         
         if len(overview) > 1000:
             overview = overview[:997] + "..."
@@ -355,10 +286,6 @@ class JellyfinNewContent(commands.Cog):
             color=discord.Color.green()
         )
         
-        if tmdb_data and tmdb_data.get('poster_path'):
-            poster_url = f"{self.poster_base_url}{tmdb_data['poster_path']}"
-            embed.set_thumbnail(url=poster_url)
-        
         embed.add_field(name="Tip", value=media_type, inline=True)
         
         if genres := item.get('Genres', [])[:3]:
@@ -368,6 +295,10 @@ class JellyfinNewContent(commands.Cog):
             embed.add_field(name="Rating", value=f"⭐ {community_rating:.1f}", inline=True)
 
         item_id = item.get('Id')
+        poster = await self.get_poster(server, item_id) if item_id else None
+        if poster:
+            embed.set_thumbnail(url="attachment://poster.jpg")
+
         if item_id:
             web_url = f"{server['base_url']}/web/index.html#!/details?id={item_id}"
             server_name = server.get('name', 'Server')
@@ -385,7 +316,7 @@ class JellyfinNewContent(commands.Cog):
                 print(f"Error formatting date '{added_date}': {e}")
         
         server_name = server.get('name', 'Server')
-        await channel.send(f"**{media_type} nou adăugat pe {server_name}:**", embed=embed)
+        await channel.send(f"**{media_type} nou adăugat pe {server_name}:**", embed=embed, file=poster)
 
     # -------------------------------------------------------------------------
     # COMENZI
@@ -405,10 +336,7 @@ class JellyfinNewContent(commands.Cog):
                 "**Configurare server:**\n"
                 f"`{ctx.prefix}newcontent seturl <NUME> <URL>` - Setează URL-ul serverului\n"
                 f"`{ctx.prefix}newcontent setapi <NUME> <API_KEY>` - Setează cheia API Jellyfin\n"
-                f"`{ctx.prefix}newcontent settmdb <NUME> <API_KEY>` - Setează cheia API TMDb\n"
                 f"`{ctx.prefix}newcontent setchannel <NUME> <#CANAL>` - Setează canalul pentru anunțuri\n\n"
-                "**Configurare traducere:**\n"
-                f"`{ctx.prefix}newcontent toggletranslation` - Activează/dezactivează traducerea automată\n\n"
                 "**Configurare globală:**\n"
                 f"`{ctx.prefix}newcontent setinterval <ORE>` - Setează intervalul de verificare\n"
                 f"`{ctx.prefix}newcontent settings` - Arată setările globale\n\n"
@@ -433,7 +361,6 @@ class JellyfinNewContent(commands.Cog):
             'name': name,
             'base_url': None,
             'api_key': None,
-            'tmdb_api_key': None,
             'announcement_channel_id': None,
             'last_check': None,
             'initialized': False
@@ -441,7 +368,7 @@ class JellyfinNewContent(commands.Cog):
         
         servers.append(new_server)
         await self.config.guild(ctx.guild).servers.set(servers)
-        await ctx.send(f"✅ Serverul `{name}` a fost adăugat! Acum configurează-l folosind comenzile `seturl`, `setapi`, `settmdb`, și `setchannel`.")
+        await ctx.send(f"✅ Serverul `{name}` a fost adăugat! Acum configurează-l folosind comenzile `seturl`, `setapi` și `setchannel`.")
 
     @newcontent.command(name="removeserver")
     @commands.admin_or_permissions(administrator=True)
@@ -515,7 +442,6 @@ class JellyfinNewContent(commands.Cog):
         )
         embed.add_field(name="URL Server", value=server.get('base_url') or "Nesetat", inline=False)
         embed.add_field(name="API Key Jellyfin", value="Setat ✓" if server.get('api_key') else "Nesetat ✗", inline=True)
-        embed.add_field(name="API Key TMDb", value="Setat ✓" if server.get('tmdb_api_key') else "Nesetat ✗", inline=True)
         embed.add_field(name="Canal Anunțuri", value=channel.mention if channel else "Nesetat", inline=False)
         embed.add_field(name="Ultima Verificare", value=last_check_str, inline=True)
         embed.add_field(name="Inițializat", value="Da ✓" if server.get('initialized') else "Nu ✗", inline=True)
@@ -559,28 +485,6 @@ class JellyfinNewContent(commands.Cog):
         except discord.HTTPException as e:
             print(f"[JellyfinNewContent] Eroare la ștergerea mesajului: {e}")
 
-    @newcontent.command(name="settmdb")
-    @commands.admin_or_permissions(administrator=True)
-    async def set_tmdb(self, ctx, name: str, api_key: str):
-        """Set the TMDb API key for a server"""
-        servers = await self.config.guild(ctx.guild).servers()
-        server = next((s for s in servers if s.get('name') == name), None)
-        
-        if not server:
-            return await ctx.send(f"❌ Nu există niciun server cu numele `{name}`!")
-        
-        server['tmdb_api_key'] = api_key
-        await self._update_server_in_config(ctx.guild, server)
-        await ctx.send(f"✅ Cheia API TMDb pentru serverul `{name}` a fost setată.")
-        
-        # FIX #6: try/except la ștergerea mesajului
-        try:
-            await ctx.message.delete()
-        except discord.Forbidden:
-            print(f"[JellyfinNewContent] Nu am permisiunea să șterg mesajul cu TMDb key.")
-        except discord.HTTPException as e:
-            print(f"[JellyfinNewContent] Eroare la ștergerea mesajului: {e}")
-
     @newcontent.command(name="setchannel")
     @commands.admin_or_permissions(administrator=True)
     async def set_channel(self, ctx, name: str, channel: discord.TextChannel):
@@ -594,16 +498,6 @@ class JellyfinNewContent(commands.Cog):
         server['announcement_channel_id'] = channel.id
         await self._update_server_in_config(ctx.guild, server)
         await ctx.send(f"✅ Canalul pentru anunțuri pe serverul `{name}` a fost setat la: {channel.mention}")
-
-    @newcontent.command(name="toggletranslation")
-    @commands.admin_or_permissions(administrator=True)
-    async def toggle_translation(self, ctx):
-        """Toggle automatic translation on/off"""
-        current = await self.config.guild(ctx.guild).enable_translation()
-        new_value = not current
-        await self.config.guild(ctx.guild).enable_translation.set(new_value)
-        status = "activată" if new_value else "dezactivată"
-        await ctx.send(f"✅ Traducerea automată a fost {status}.")
 
     @newcontent.command(name="setinterval")
     @commands.admin_or_permissions(administrator=True)
@@ -622,11 +516,6 @@ class JellyfinNewContent(commands.Cog):
         
         embed = discord.Embed(title="⚙️ Setări Globale", color=discord.Color.blue())
         embed.add_field(name="Interval Verificare", value=f"{settings.get('check_interval', 6)} ore", inline=True)
-        embed.add_field(
-            name="Traducere Automată",
-            value="Activată ✓" if settings.get('enable_translation', True) else "Dezactivată ✗",
-            inline=True
-        )
         embed.add_field(name="Număr Servere", value=str(len(settings.get('servers', []))), inline=True)
         embed.add_field(name="Limită Anunțuri/Run", value=str(self.MAX_ANNOUNCEMENTS_PER_RUN), inline=True)
         
@@ -645,10 +534,9 @@ class JellyfinNewContent(commands.Cog):
         if not self._is_server_configured(server):
             return await ctx.send(f"⚠️ Serverul `{name}` nu este configurat complet. Verifică cu `serverinfo {name}`.")
         
-        guild_settings = await self.config.guild(ctx.guild).all()
         await ctx.send(f"🔍 Verificare pentru conținut nou pe `{name}` în desfășurare...")
         try:
-            await self.check_and_announce_new_content(ctx.guild, server, guild_settings)
+            await self.check_and_announce_new_content(ctx.guild, server)
             await ctx.send("✅ Verificare completă.")
         except Exception as e:
             await ctx.send(f"❌ Eroare în timpul verificării: {e}")
@@ -669,7 +557,6 @@ class JellyfinNewContent(commands.Cog):
                 f"Verifică cu `{ctx.prefix}newcontent serverinfo {name}`."
             )
 
-        guild_settings = await self.config.guild(ctx.guild).all()
 
         await ctx.send(
             f"🛠️ **Mod debug activ pentru `{name}`**\n"
@@ -678,7 +565,7 @@ class JellyfinNewContent(commands.Cog):
 
         try:
             await self.check_and_announce_new_content(
-                ctx.guild, server, guild_settings, debug_channel=ctx.channel
+                ctx.guild, server, debug_channel=ctx.channel
             )
             await ctx.send("✅ **Debug complet.** Verifică mesajele de mai sus pentru detalii.")
         except Exception as e:
